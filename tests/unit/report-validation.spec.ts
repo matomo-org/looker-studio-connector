@@ -60,10 +60,11 @@ jest.mock('../../src/connector', () => ({
 const fetch = Api.fetch as jest.Mock;
 const fetchAll = Api.fetchAll as jest.Mock;
 const stored = new Map<string, string>();
+const expires = new Map<string, number>();
 const properties = new Map<string, string>();
 let locale: string;
 const cache = {
-  get: jest.fn((key: string) => stored.get(key) || null),
+  get: jest.fn((key: string) => Date.now() < (expires.get(key) || 0) ? stored.get(key) || null : null),
   put: jest.fn((key: string, value: string, ttl: number) => { stored.set(key, value); }),
 };
 
@@ -83,6 +84,7 @@ function request(selected = selection()) {
 
 beforeEach(() => {
   stored.clear();
+  expires.clear();
   properties.clear();
   properties.set('dscc.username', 'https://first.example/');
   properties.set('dscc.token', 'first-token');
@@ -97,18 +99,21 @@ beforeEach(() => {
         .map((byte) => byte > 127 ? byte - 256 : byte),
     },
   });
-  cache.put.mockImplementation((key, value) => { stored.set(key, value); });
+  cache.put.mockImplementation((key, value, ttl) => {
+    stored.set(key, value);
+    expires.set(key, Date.now() + ttl * 1000);
+  });
   fetch.mockReset();
   fetchAll.mockReset();
   fetch.mockReturnValue([report()]);
 });
 
 describe('metadata cache isolation', () => {
-  it('reuses metadata for the same identity and site with the six-hour TTL', () => {
+  it('reuses metadata for the same identity and site with the five-minute TTL', () => {
     const first = getReportMetadata('1');
     expect(getReportMetadata('1')).toEqual(first);
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(cache.put).toHaveBeenCalledWith(expect.any(String), expect.any(String), 21600);
+    expect(cache.put).toHaveBeenCalledWith(expect.any(String), expect.any(String), 300);
     const key = cache.put.mock.calls[0][0];
     expect(key).not.toContain('first.example');
     expect(key).not.toContain('first-token');
@@ -137,12 +142,22 @@ describe('metadata cache isolation', () => {
 });
 
 describe('report variant validation', () => {
-  it('uses current metadata after reports or permissions change', () => {
-    getReportMetadata('1');
-    fetch.mockReturnValue([report('Actions', 'getPageUrls')]);
-    expect(() => getValidatedReportParams('1', selection())).toThrow('not available for this site');
-    expect(getValidatedReportParams('1', selection({}, 'Actions', 'getPageUrls')))
-      .toEqual({ apiModule: 'Actions', apiAction: 'getPageUrls' });
+  it('reuses metadata for validation until it expires, then observes report changes', () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1000000);
+    try {
+      expect(getValidatedReportParams('1', selection())).toEqual({ apiModule: 'Goals', apiAction: 'get' });
+      fetch.mockReturnValue([report('Actions', 'getPageUrls')]);
+      clock.mockReturnValue(1299999);
+      expect(getValidatedReportParams('1', selection())).toEqual({ apiModule: 'Goals', apiAction: 'get' });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(1300000);
+      expect(() => getValidatedReportParams('1', selection())).toThrow('not available for this site');
+      expect(getValidatedReportParams('1', selection({}, 'Actions', 'getPageUrls')))
+        .toEqual({ apiModule: 'Actions', apiAction: 'getPageUrls' });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it.each([

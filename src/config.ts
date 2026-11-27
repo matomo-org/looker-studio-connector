@@ -22,6 +22,7 @@ interface ConfigStep {
 }
 
 const CONFIG_REQUEST_CACHE_TTL_SECS = parseInt(env.CONFIG_REQUEST_CACHE_TTL_SECS, 10) || 0;
+const REPORT_METADATA_CACHE_TTL_SECS = 300;
 
 function getSitesWithAtLeastViewAccess() {
   return Api.fetch<Api.Site[]>('SitesManager.getSitesWithAtLeastViewAccess', {
@@ -51,7 +52,9 @@ export function getReportMetadata(idSite: string, refresh = false) {
   ]);
   const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, scope, Utilities.Charset.UTF_8)
     .map((byte) => (byte & 0xff).toString(16).padStart(2, '0')).join('');
-  const cacheKey = `getConfig.API.getReportMetadata.${digest}.${idSite}`;
+  // Use a new key so entries written with the previous six-hour TTL cannot
+  // extend the validation freshness window after an upgrade.
+  const cacheKey = `getConfig.API.getReportMetadata.v2.${digest}.${idSite}`;
 
   const cachedValue = refresh ? null : cache.get(cacheKey);
   if (typeof cachedValue !== 'undefined' && cachedValue !== null) {
@@ -98,9 +101,7 @@ export function getReportMetadata(idSite: string, refresh = false) {
   const result = { reportMetadata: response, hasMetricTypes };
 
   try {
-    // Report metadata changes infrequently; keep it warm across Looker Studio
-    // schema and data requests to avoid repeating the full API.getReportMetadata call.
-    cache.put(cacheKey, JSON.stringify(result), 21600);
+    cache.put(cacheKey, JSON.stringify(result), REPORT_METADATA_CACHE_TTL_SECS);
   } catch (e) {
     log(`unable to save cache value for ${cacheKey}`);
   }
