@@ -22,6 +22,7 @@ interface ConfigStep {
 }
 
 const CONFIG_REQUEST_CACHE_TTL_SECS = parseInt(env.CONFIG_REQUEST_CACHE_TTL_SECS, 10) || 0;
+const REPORT_METADATA_CACHE_TTL_SECS = 300;
 
 function getSitesWithAtLeastViewAccess() {
   return Api.fetch<Api.Site[]>('SitesManager.getSitesWithAtLeastViewAccess', {
@@ -38,11 +39,24 @@ function getMatomoVersion() {
   return { major, minor };
 }
 
-function getReportMetadata(idSite: string) {
+export function getReportMetadata(idSite: string, refresh = false) {
   const cache = CacheService.getUserCache();
-  const cacheKey = `getConfig.API.getReportMetadata.${idSite}`;
+  const userProperties = PropertiesService.getUserProperties();
+  const locale = Session.getActiveUserLocale();
+  // User caches survive re-authentication. Scope metadata to the instance and
+  // credentials (which determine report access), without exposing either in keys.
+  const scope = JSON.stringify([
+    userProperties.getProperty('dscc.username'),
+    userProperties.getProperty('dscc.token'),
+    locale,
+  ]);
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, scope, Utilities.Charset.UTF_8)
+    .map((byte) => (byte & 0xff).toString(16).padStart(2, '0')).join('');
+  // Use a new key so entries written with the previous six-hour TTL cannot
+  // extend the validation freshness window after an upgrade.
+  const cacheKey = `getConfig.API.getReportMetadata.v2.${digest}.${idSite}`;
 
-  const cachedValue = cache.get(cacheKey);
+  const cachedValue = refresh ? null : cache.get(cacheKey);
   if (typeof cachedValue !== 'undefined' && cachedValue !== null) {
     try {
       return JSON.parse(cachedValue);
@@ -58,7 +72,7 @@ function getReportMetadata(idSite: string) {
       period: 'day',
       date: 'yesterday',
       filter_limit: '-1',
-      language: Session.getActiveUserLocale(),
+      language: locale,
     },
   );
 
@@ -87,7 +101,7 @@ function getReportMetadata(idSite: string) {
   const result = { reportMetadata: response, hasMetricTypes };
 
   try {
-    cache.put(cacheKey, JSON.stringify(result));
+    cache.put(cacheKey, JSON.stringify(result), REPORT_METADATA_CACHE_TTL_SECS);
   } catch (e) {
     log(`unable to save cache value for ${cacheKey}`);
   }
@@ -175,7 +189,7 @@ const CONFIG_STEPS = <ConfigStep[]>[
           + 'in Looker Studio. Revenue metrics will still be imported, but they will be displayed as a number without a currency symbol.');
       }
 
-      const { reportMetadata, hasMetricTypes } = getReportMetadata(params.idsite!);
+      const { reportMetadata, hasMetricTypes } = getReportMetadata(params.idsite!, true);
 
       // check if Matomo is old and does not have <metricTypes>
       if (!hasMetricTypes) {

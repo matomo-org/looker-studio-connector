@@ -17,8 +17,59 @@ import {
 } from './error';
 import { DataTableRow } from './api';
 import { debugLog } from './log';
+import { getReportMetadata } from './config';
 
 dayjs.extend(weekOfYear);
+
+/** Parse the saved report selection as untrusted input and constrain it to a
+ * report variant and parameter values Matomo advertises for this site. */
+export function getValidatedReportParams(idSite: string, report: string): Record<string, string> {
+  let supplied: Record<string, unknown>;
+  try {
+    supplied = JSON.parse(report);
+  } catch (e) {
+    throwUserError('The selected Matomo report is invalid. Please reconfigure the connector.');
+  }
+  if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)
+    || typeof supplied.apiModule !== 'string' || typeof supplied.apiAction !== 'string') {
+    throwUserError('The selected Matomo report is invalid. Please reconfigure the connector.');
+  }
+
+  // The short-lived cache bounds how long report availability can be stale.
+  const candidates = getReportMetadata(idSite).reportMetadata.filter((candidate) =>
+    candidate.module === supplied.apiModule && candidate.action === supplied.apiAction);
+  if (!candidates.length) {
+    throwUserError('The selected Matomo report is not available for this site. Please reconfigure the connector.');
+  }
+
+  // Methods can be advertised with multiple valid parameter sets.
+  const suppliedParamNames = Object.keys(supplied).filter((key) => key !== 'apiModule' && key !== 'apiAction');
+  const metadata = candidates.find((candidate) => {
+    const allowedNames = Object.keys(candidate.parameters || {});
+    return suppliedParamNames.length === allowedNames.length
+      && suppliedParamNames.every((key) => allowedNames.includes(key)
+        && ['string', 'number', 'boolean'].includes(typeof supplied[key])
+        && String(supplied[key]) === String(candidate.parameters[key]));
+  });
+  if (!metadata) {
+    throwUserError('The selected Matomo report contains unsupported parameters. Please reconfigure the connector.');
+  }
+
+  const allowed = metadata.parameters || {};
+  const normalized: Record<string, string> = {
+    apiModule: metadata.module,
+    apiAction: metadata.action,
+  };
+  Object.entries(supplied).forEach(([key, value]) => {
+    if (key === 'apiModule' || key === 'apiAction') return;
+    if (!Object.prototype.hasOwnProperty.call(allowed, key)
+      || (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean')) {
+      throwUserError('The selected Matomo report contains unsupported parameters. Please reconfigure the connector.');
+    }
+    normalized[key] = String(value);
+  });
+  return normalized;
+}
 
 const pastScriptRuntimeLimitErrorMessage = 'It\'s taking too long to get the requested data. This may be a momentary issue with '
   + 'your Matomo, but if it continues to occur for this report, then you may be requesting too much data. In this '
@@ -82,12 +133,12 @@ function mapMatomoSemanticTypeToLooker(matomoType: string, siteCurrencyCode: str
   return mapped;
 }
 
-function getReportMetadataAndGoalsAndCurrency(request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>) {
+function getReportMetadataAndGoalsAndCurrency(
+  request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>,
+  reportParams: Record<string, string>,
+) {
   const idSite = request.configParams.idsite;
-  const report = request.configParams.report;
   const segment = request.configParams.segment || '';
-
-  const reportParams = JSON.parse(report) as Record<string, string>;
 
   let apiParameters: Record<string, string> = {};
   Object.entries(reportParams).forEach(([k, v]) => {
@@ -204,9 +255,12 @@ export function detectMatomoPeriodFromRange(dateRange: GoogleAppsScript.Data_Stu
   return periodMatch;
 }
 
-function getReportData(request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>, requestedFields: { name: string }[]) {
+function getReportData(
+  request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>,
+  requestedFields: { name: string }[],
+  validatedReportParams: Record<string, string>,
+) {
   const idSite = request.configParams.idsite;
-  const report = request.configParams.report;
   const segment = request.configParams.segment || '';
 
   let filter_truncate = -1;
@@ -217,7 +271,7 @@ function getReportData(request: GoogleAppsScript.Data_Studio.Request<ConnectorPa
     }
   }
 
-  const reportParams = JSON.parse(report) as Record<string, string>;
+  const reportParams = { ...validatedReportParams };
 
   const apiMethod = `${reportParams.apiModule}.${reportParams.apiAction}`;
   if (apiMethod === 'MultiSites.getAll') {
@@ -508,9 +562,9 @@ export function getSchema(request: GoogleAppsScript.Data_Studio.Request<Connecto
       throwUserError(`The "Default Row Limit" entered (${request.configParams.filter_limit}) is not valid. Please enter a valid integer or leave it empty.`);
     }
 
-    const { reportMetadata, goals, siteCurrency } = getReportMetadataAndGoalsAndCurrency(request);
+    const reportParams = getValidatedReportParams(request.configParams.idsite, request.configParams.report);
+    const { reportMetadata, goals, siteCurrency } = getReportMetadataAndGoalsAndCurrency(request, reportParams);
     if (!reportMetadata) {
-      const reportParams = JSON.parse(request.configParams.report);
       throwUnexpectedError(new Error(`The "${reportParams.apiModule}.${reportParams.apiAction}" report cannot be found in the Matomo's report metadata. (All params = ${request.configParams.report})`), 'getSchema()');
     }
 
@@ -538,7 +592,9 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
       throwUserError('A date range must be supplied.');
     }
 
-    const { reportMetadata, goals, siteCurrency } = getReportMetadataAndGoalsAndCurrency(request);
+    // Validate once and reuse the result even when metadata exceeds CacheService's limit.
+    const reportParams = getValidatedReportParams(request.configParams.idsite, request.configParams.report);
+    const { reportMetadata, goals, siteCurrency } = getReportMetadataAndGoalsAndCurrency(request, reportParams);
 
     const fields = getFieldsFromReportMetadata(reportMetadata, goals, siteCurrency, request.fields?.map((r) => r.name));
 
@@ -551,9 +607,8 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
     // field instances can be garbage collected if we don't request them specifically first
     const requestedFieldObjects = requestedFields.map(({ name }) => fields.getFieldById(name));
 
-    let reportData = getReportData(request, requestedFields);
+    let reportData = getReportData(request, requestedFields, reportParams);
     if (reportData === null) {
-      const reportParams = JSON.parse(request.configParams.report);
       throwUnexpectedError(new Error(`The "${reportParams.apiModule}.${reportParams.apiAction}" report cannot be found in the Matomo's report metadata.`), 'getData()');
     }
 
