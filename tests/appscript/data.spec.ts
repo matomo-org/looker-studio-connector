@@ -132,7 +132,7 @@ describe('data', () => {
       }).rejects.toHaveProperty('message', 'Exception'); // actual data studio error message does not appear to be accessible
     });
 
-    it('should reject a crafted method parameter before requesting report metadata', async () => {
+    it('should reject a crafted method parameter before requesting API.getMetadata', async () => {
       await expect(async () => Clasp.run('getSchema', {
         configParams: {
           idsite: env.APPSCRIPT_TEST_IDSITE,
@@ -154,9 +154,10 @@ describe('data', () => {
       const parameterizedGoalReport = global.ALL_REPORT_METADATA.find((r) =>
         r.module === 'Goals' && r.action === 'get' && r.parameters
         && Object.prototype.hasOwnProperty.call(r.parameters, 'idGoal'));
-      if (!parameterizedGoalReport) {
-        return;
-      }
+      const parameterlessGoalReport = global.ALL_REPORT_METADATA.find((r) =>
+        r.module === 'Goals' && r.action === 'get' && !Object.keys(r.parameters || {}).length);
+      expect(parameterizedGoalReport).toBeDefined();
+      expect(parameterlessGoalReport).toBeDefined();
 
       const result = await Clasp.run('getSchema', {
         configParams: {

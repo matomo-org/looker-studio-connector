@@ -22,6 +22,9 @@ export class UserFacingError extends Error {}
 export function throwUserError(message: string): never {
   try {
     cc.newUserError().setText(message).throwException();
+    // The Apps Script typings declare throwException() as void. Keep this
+    // function's never contract even if an implementation unexpectedly returns.
+    throw new Error(message);
   } catch (e) {
     e.isConnectorThrownError = true;
     throw e;

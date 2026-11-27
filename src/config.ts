@@ -40,7 +40,18 @@ function getMatomoVersion() {
 
 export function getReportMetadata(idSite: string) {
   const cache = CacheService.getUserCache();
-  const cacheKey = `getConfig.API.getReportMetadata.${idSite}`;
+  const userProperties = PropertiesService.getUserProperties();
+  const locale = Session.getActiveUserLocale();
+  // User caches survive re-authentication. Scope metadata to the instance and
+  // credentials (which determine report access), without exposing either in keys.
+  const scope = JSON.stringify([
+    userProperties.getProperty('dscc.username'),
+    userProperties.getProperty('dscc.token'),
+    locale,
+  ]);
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, scope, Utilities.Charset.UTF_8)
+    .map((byte) => (byte & 0xff).toString(16).padStart(2, '0')).join('');
+  const cacheKey = `getConfig.API.getReportMetadata.${digest}.${idSite}`;
 
   const cachedValue = cache.get(cacheKey);
   if (typeof cachedValue !== 'undefined' && cachedValue !== null) {
@@ -58,7 +69,7 @@ export function getReportMetadata(idSite: string) {
       period: 'day',
       date: 'yesterday',
       filter_limit: '-1',
-      language: Session.getActiveUserLocale(),
+      language: locale,
     },
   );
 
