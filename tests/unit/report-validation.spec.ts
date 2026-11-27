@@ -126,9 +126,25 @@ describe('metadata cache isolation', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(cache.put.mock.calls[0][0]).not.toBe(cache.put.mock.calls[1][0]);
   });
+
+  it('refreshes the cached report list when explicitly requested', () => {
+    getReportMetadata('1');
+    fetch.mockReturnValue([report('Actions', 'getPageUrls')]);
+    expect(getReportMetadata('1', true).reportMetadata[0].module).toBe('Actions');
+    expect(getReportMetadata('1').reportMetadata[0].module).toBe('Actions');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('report variant validation', () => {
+  it('uses current metadata after reports or permissions change', () => {
+    getReportMetadata('1');
+    fetch.mockReturnValue([report('Actions', 'getPageUrls')]);
+    expect(() => getValidatedReportParams('1', selection())).toThrow('not available for this site');
+    expect(getValidatedReportParams('1', selection({}, 'Actions', 'getPageUrls')))
+      .toEqual({ apiModule: 'Actions', apiAction: 'getPageUrls' });
+  });
+
   it.each([
     ['Goals', 'get', 'idGoal', 4],
     ['Goals', 'getVisitsUntilConversion', 'idGoal', 'ecommerceOrder'],

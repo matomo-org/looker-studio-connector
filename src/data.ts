@@ -35,7 +35,8 @@ export function getValidatedReportParams(idSite: string, report: string): Record
     throwUserError('The selected Matomo report is invalid. Please reconfigure the connector.');
   }
 
-  const candidates = getReportMetadata(idSite).reportMetadata.filter((candidate) =>
+  // Permissions and available report variants can change without a token change.
+  const candidates = getReportMetadata(idSite, true).reportMetadata.filter((candidate) =>
     candidate.module === supplied.apiModule && candidate.action === supplied.apiAction);
   if (!candidates.length) {
     throwUserError('The selected Matomo report is not available for this site. Please reconfigure the connector.');

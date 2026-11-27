@@ -38,7 +38,7 @@ function getMatomoVersion() {
   return { major, minor };
 }
 
-export function getReportMetadata(idSite: string) {
+export function getReportMetadata(idSite: string, refresh = false) {
   const cache = CacheService.getUserCache();
   const userProperties = PropertiesService.getUserProperties();
   const locale = Session.getActiveUserLocale();
@@ -53,7 +53,7 @@ export function getReportMetadata(idSite: string) {
     .map((byte) => (byte & 0xff).toString(16).padStart(2, '0')).join('');
   const cacheKey = `getConfig.API.getReportMetadata.${digest}.${idSite}`;
 
-  const cachedValue = cache.get(cacheKey);
+  const cachedValue = refresh ? null : cache.get(cacheKey);
   if (typeof cachedValue !== 'undefined' && cachedValue !== null) {
     try {
       return JSON.parse(cachedValue);
@@ -188,7 +188,7 @@ const CONFIG_STEPS = <ConfigStep[]>[
           + 'in Looker Studio. Revenue metrics will still be imported, but they will be displayed as a number without a currency symbol.');
       }
 
-      const { reportMetadata, hasMetricTypes } = getReportMetadata(params.idsite!);
+      const { reportMetadata, hasMetricTypes } = getReportMetadata(params.idsite!, true);
 
       // check if Matomo is old and does not have <metricTypes>
       if (!hasMetricTypes) {
