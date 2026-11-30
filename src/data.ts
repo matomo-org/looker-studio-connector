@@ -816,37 +816,6 @@ function getCheckColumnCandidates(reportMetadata: Api.ReportMetadata) {
   return candidates.slice(0, MAX_CHECK_COLUMNS);
 }
 
-function blankNonAdditiveMetrics(totals: DataTableRow[], displayFields: { name: string }[], rowCounts: Record<string, number>) {
-  const columns = displayFields.map(({ name }) => name).filter((name) => NON_ADDITIVE_METRICS.includes(name));
-  if (!columns.length) {
-    return totals;
-  }
-
-  return totals.map((total) => {
-    if ((rowCounts[`${total.date ?? ''}`] || 0) <= 1) {
-      return total;
-    }
-    const result = { ...total };
-    columns.forEach((column) => {
-      result[column] = '';
-    });
-    return result;
-  });
-}
-
-function getMergedRowCounts(
-  request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>,
-  displayFields: { name: string }[],
-  params: Record<string, string>,
-) {
-  if (!displayFields.some(({ name }) => NON_ADDITIVE_METRICS.includes(name))) {
-    return {};
-  }
-
-  const limitedRequest = { ...request, configParams: { ...request.configParams, filter_limit: '2' } };
-  const rows = getReportData(limitedRequest, [], ['label'], { ...params, filter_truncate: undefined }) as DataTableRow[];
-  return countRowsByDate(rows);
-}
 
 function totalsMatchRows(totals: DataTableRow[], rows: DataTableRow[], column: string) {
   const sums: Record<string, number> = {};
@@ -930,10 +899,9 @@ function getPatternFilteredTotals(
     return null;
   }
 
-  const rowCounts = getMergedRowCounts(request, displayFields, params);
   const extremeColumns = isTopLevelDimension ? [] : getExtremeColumns(displayFields);
   if (!extremeColumns.length) {
-    return { reportData: blankNonAdditiveMetrics(totals, displayFields, rowCounts), filtersApplied: true };
+    return { reportData: totals, filtersApplied: true };
   }
 
   const rows = getRowsWithinLimit(request, ['label', ...extremeColumns], params);
@@ -941,10 +909,7 @@ function getPatternFilteredTotals(
     return null;
   }
 
-  return {
-    reportData: blankNonAdditiveMetrics(applyRowExtremes(totals, rows, extremeColumns), displayFields, rowCounts),
-    filtersApplied: true,
-  };
+  return { reportData: applyRowExtremes(totals, rows, extremeColumns), filtersApplied: true };
 }
 
 function getLabelListFilteredTotals(
@@ -1018,10 +983,7 @@ function getLabelListFilteredTotals(
     return null;
   }
 
-  return {
-    reportData: blankNonAdditiveMetrics(applyRowExtremes(totals, matchingRows, extremeColumns), displayFields, countRowsByDate(matchingRows)),
-    filtersApplied: true,
-  };
+  return { reportData: applyRowExtremes(totals, matchingRows, extremeColumns), filtersApplied: true };
 }
 
 function getTotalModeData(
@@ -1042,10 +1004,8 @@ function getTotalModeData(
 
   const filters = request.dimensionsFilters || [];
   if (!filters.length) {
-    const totals = getReportData(request, displayFields, [], { filter_truncate: '0', flat: '0' }) as DataTableRow[];
-    const rowCounts = getMergedRowCounts(request, displayFields, { flat: '0' });
     return {
-      reportData: blankNonAdditiveMetrics(totals, displayFields, rowCounts),
+      reportData: getReportData(request, displayFields, [], { filter_truncate: '0', flat: '0' }) as DataTableRow[],
       filtersApplied: false,
     };
   }
@@ -1124,10 +1084,6 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
           }
 
           let value = row[name];
-          if (value === '') {
-            return value;
-          }
-
           if (typeof value !== 'undefined'
             && value !== false // edge case that can happen in some report output
           ) {

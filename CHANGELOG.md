@@ -2,7 +2,6 @@
 
 = 1.2.0 =
 * Show Matomo report totals in scorecards, table totals and chart "Others" values, instead of the first report row.
-* Leave unique visitor and user totals empty when Matomo cannot calculate them.
 * Add the "Disable Matomo Totals" data source setting and the TOTALS_MODE script property to turn this off.
 
 = 1.1.3 =
