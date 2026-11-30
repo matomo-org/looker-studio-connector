@@ -473,6 +473,185 @@ describe('data', () => {
       expect(result).toEqual(getExpectedResponse(result, 'data', 'API.get_withMultiDayDateRange'));
     });
 
+    describe('total mode', () => {
+      const EVENTS_REPORT = JSON.stringify({ apiModule: 'Events', apiAction: 'getName' });
+      const DATE_RANGE = { startDate: RANGE_START_DATE_TO_TEST, endDate: RANGE_END_DATE_TO_TEST };
+
+      type Row = { name: string; action: string; events: number; maxValue: number };
+
+      let referenceRows: Row[];
+
+      async function getEventsData(
+        fields: { name: string; forFilterOnly?: boolean }[],
+        dimensionsFilters?: unknown[][],
+        extraConfigParams: Record<string, unknown> = {},
+      ): Promise<any> {
+        return Clasp.run('getData', {
+          configParams: {
+            idsite: env.APPSCRIPT_TEST_IDSITE,
+            report: EVENTS_REPORT,
+            ...extraConfigParams,
+          },
+          dateRange: DATE_RANGE,
+          fields,
+          dimensionsFilters,
+        });
+      }
+
+      function sumEvents(rows: Row[]) {
+        return rows.reduce((sum, row) => sum + row.events, 0);
+      }
+
+      function filterFor(fieldName: string, values: string[], operator = 'EQUALS', type = 'INCLUDE') {
+        return { fieldName, values, operator, type };
+      }
+
+      beforeAll(async () => {
+        await Clasp.setScriptProperties({}, true);
+
+        const result = await getEventsData([
+          { name: 'Events_EventName' },
+          { name: 'Events_EventAction' },
+          { name: 'nb_events' },
+          { name: 'max_event_value' },
+        ]);
+        referenceRows = result.rows.map(({ values }) => ({
+          name: values[0],
+          action: values[1],
+          events: parseFloat(values[2]),
+          maxValue: parseFloat(values[3]),
+        }));
+      });
+
+      afterAll(async () => {
+        await Clasp.setScriptProperties({}, true);
+      });
+
+      it('should have reference rows for more than one event name and action', () => {
+        expect(new Set(referenceRows.map(({ name }) => name)).size).toBeGreaterThan(1);
+        expect(new Set(referenceRows.map(({ action }) => action)).size).toBeGreaterThan(1);
+      });
+
+      it('should return one total row when no report dimension is requested', async () => {
+        const result = await getEventsData([{ name: 'nb_events' }]);
+
+        expect(result.filtersApplied).toBe(false);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(sumEvents(referenceRows));
+      });
+
+      it('should return one total row for each date when only a date dimension is requested', async () => {
+        const reference = await getEventsData([
+          { name: 'date' },
+          { name: 'Events_EventName' },
+          { name: 'Events_EventAction' },
+          { name: 'nb_events' },
+        ]);
+        const expected: Record<string, number> = {};
+        reference.rows.forEach(({ values }) => {
+          expected[values[0]] = (expected[values[0]] || 0) + parseFloat(values[3]);
+        });
+
+        const result = await getEventsData([{ name: 'date' }, { name: 'nb_events' }]);
+
+        const actual: Record<string, number> = {};
+        result.rows.forEach(({ values }) => {
+          expect(actual[values[0]]).toBeUndefined();
+          actual[values[0]] = parseFloat(values[1]);
+        });
+        expect(actual).toEqual(expected);
+      });
+
+      it('should apply a filter on the top-level dimension', async () => {
+        const { name } = referenceRows[0];
+
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
+          [[filterFor('Events_EventName', [name])]],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(sumEvents(referenceRows.filter((row) => row.name === name)));
+      });
+
+      it('should apply a filter on a sub-level dimension and calculate max columns from the matching rows', async () => {
+        const { action } = referenceRows[0];
+        const notMatching = referenceRows.filter((row) => row.action !== action);
+
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'max_event_value' }, { name: 'Events_EventAction', forFilterOnly: true }],
+          [[filterFor('Events_EventAction', [action], 'EQUALS', 'EXCLUDE')]],
+        );
+
+        expect(notMatching.length).toBeGreaterThan(0);
+        expect(result.filtersApplied).toBe(true);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(sumEvents(notMatching));
+        expect(parseFloat(result.rows[0].values[1])).toEqual(Math.max(...notMatching.map(({ maxValue }) => maxValue)));
+      });
+
+      it('should apply filters on two dimensions', async () => {
+        const { name, action } = referenceRows[0];
+
+        const result = await getEventsData(
+          [
+            { name: 'nb_events' },
+            { name: 'Events_EventName', forFilterOnly: true },
+            { name: 'Events_EventAction', forFilterOnly: true },
+          ],
+          [
+            [filterFor('Events_EventName', [name], 'EQUALS', 'EXCLUDE')],
+            [filterFor('Events_EventAction', [action])],
+          ],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(parseFloat(result.rows[0]?.values[0] ?? '0'))
+          .toEqual(sumEvents(referenceRows.filter((row) => row.name !== name && row.action === action)));
+      });
+
+      it('should apply a regular expression filter to the labels that Looker Studio shows', async () => {
+        const prefix = referenceRows[0].name.substring(0, 3);
+        const regExp = `^${prefix.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&')}`;
+
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
+          [[filterFor('Events_EventName', [regExp], 'REGEXP_PARTIAL_MATCH')]],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(parseFloat(result.rows[0].values[0]))
+          .toEqual(sumEvents(referenceRows.filter((row) => row.name.startsWith(prefix))));
+      });
+
+      it('should let Looker Studio apply a regular expression filter that is not valid in JavaScript', async () => {
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
+          [[filterFor('Events_EventName', ['(?i)cart'], 'REGEXP_PARTIAL_MATCH')]],
+        );
+
+        expect(result.filtersApplied).toBe(false);
+      });
+
+      it('should return the report rows when the disable_report_totals setting is selected', async () => {
+        const result = await getEventsData([{ name: 'nb_events' }], undefined, { disable_report_totals: true });
+
+        expect(result.filtersApplied).toBe(false);
+        expect(result.rows).toHaveLength(referenceRows.length);
+      });
+
+      it('should return the report rows when the TOTALS_MODE script property is off', async () => {
+        await Clasp.setScriptProperties({ TOTALS_MODE: 'off' }, true);
+
+        const result = await getEventsData([{ name: 'nb_events' }]);
+
+        await Clasp.setScriptProperties({}, true);
+        expect(result.filtersApplied).toBe(false);
+        expect(result.rows).toHaveLength(referenceRows.length);
+      });
+    });
+
     const methodsTested = {};
     global.ALL_REPORT_METADATA.forEach((r) => {
       if (hasNoMetrics(r)) {
