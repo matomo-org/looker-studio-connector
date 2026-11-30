@@ -204,7 +204,18 @@ export function detectMatomoPeriodFromRange(dateRange: GoogleAppsScript.Data_Stu
   return periodMatch;
 }
 
-function getReportData(request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>, requestedFields: { name: string }[]) {
+const SHOW_COLUMNS_UNSUPPORTED_METHODS = [
+  'Contents.getContentPieces',
+  'Contents.getContentNames',
+  'Actions.getPageUrlsFollowingSiteSearch',
+];
+
+function getReportData(
+  request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>,
+  requestedFields: { name: string }[],
+  extraColumns: string[] = [],
+  extraParams: Record<string, string> = {},
+) {
   const idSite = request.configParams.idsite;
   const report = request.configParams.report;
   const segment = request.configParams.segment || '';
@@ -224,18 +235,13 @@ function getReportData(request: GoogleAppsScript.Data_Studio.Request<ConnectorPa
     reportParams.enhanced = '1';
   }
 
-  const SHOW_COLUMNS_UNSUPPORTED_METHODS = [
-    'Contents.getContentPieces',
-    'Contents.getContentNames',
-    'Actions.getPageUrlsFollowingSiteSearch',
-  ];
-
   let showColumns;
   // showColumns does not work correctly with some API methods
   if (!SHOW_COLUMNS_UNSUPPORTED_METHODS.includes(apiMethod)
     && reportParams.apiAction !== 'get' // showColumns does not work for API methods like API.get or VisitFrequency.get
   ) {
-    showColumns = (requestedFields.map(({name}) => name)).join(',');
+    const columns = [...requestedFields.map(({name}) => name), ...extraColumns];
+    showColumns = columns.filter((c, i) => columns.indexOf(c) === i).join(',');
   }
 
   let rowsToFetchAtATime = parseInt(env.MAX_ROWS_TO_FETCH_PER_REQUEST, 10) || 100000;
@@ -293,6 +299,7 @@ function getReportData(request: GoogleAppsScript.Data_Studio.Request<ConnectorPa
       showColumns,
       apiModule: undefined,
       apiAction: undefined,
+      ...extraParams,
     };
 
     if (reportParams.apiModule !== 'Goals' && typeof params.idGoal === 'undefined') {
@@ -527,6 +534,401 @@ export function getSchema(request: GoogleAppsScript.Data_Studio.Request<Connecto
   });
 }
 
+type LookerFilter = GoogleAppsScript.Data_Studio.DimensionsFilters;
+type LookerFilters = GoogleAppsScript.Data_Studio.Request<ConnectorParams>['dimensionsFilters'];
+type TotalModeResult = { reportData: DataTableRow[], filtersApplied: boolean };
+
+const ROW_FILTER_OPERATORS = [
+  'EQUALS',
+  'CONTAINS',
+  'REGEXP_PARTIAL_MATCH',
+  'REGEXP_EXACT_MATCH',
+  'IN_LIST',
+  'IS_NULL',
+  'BETWEEN',
+  'NUMERIC_GREATER_THAN',
+  'NUMERIC_GREATER_THAN_OR_EQUAL',
+  'NUMERIC_LESS_THAN',
+  'NUMERIC_LESS_THAN_OR_EQUAL',
+];
+
+const MAX_FILTER_PATTERN_LENGTH = 25000;
+
+const FLAT_TOTALS_UNSUPPORTED_METHODS = [
+  'Referrers.getKeywords',
+];
+
+const FLAT_TOTAL_PARAMS = { flat: '1', expanded: '1' };
+
+const EXTREME_COLUMN_PATTERN = /^(max|min)_/;
+
+function isForFilterOnly(field: { name: string }) {
+  return !!(field as { forFilterOnly?: boolean }).forFilterOnly;
+}
+
+function getApiMethod(request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>) {
+  const reportParams = JSON.parse(request.configParams.report) as Record<string, string>;
+  return `${reportParams.apiModule}.${reportParams.apiAction}`;
+}
+
+function isTotalModeEnabled(request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>) {
+  if (['0', 'off', 'false'].includes(`${env.TOTALS_MODE}`.toLowerCase())) {
+    return false;
+  }
+
+  const disabled = request.configParams.disable_report_totals as unknown;
+  if (disabled === true || disabled === 'true') {
+    return false;
+  }
+
+  const apiMethod = getApiMethod(request);
+  return !/\.get$/.test(apiMethod)
+    && apiMethod !== 'MultiSites.getAll'
+    && !SHOW_COLUMNS_UNSUPPORTED_METHODS.includes(apiMethod);
+}
+
+function matchesFilter(rawValue: unknown, filter: LookerFilter): boolean {
+  const value = rawValue === null || typeof rawValue === 'undefined' || rawValue === false ? null : `${rawValue}`;
+  const values = filter.values || [];
+  const number = value === null ? NaN : parseFloat(value);
+
+  let result: boolean;
+  switch (filter.operator) {
+    case 'EQUALS':
+      result = value !== null && value === values[0];
+      break;
+    case 'CONTAINS':
+      result = value !== null && value.indexOf(values[0]) !== -1;
+      break;
+    case 'REGEXP_PARTIAL_MATCH':
+      result = value !== null && new RegExp(values[0]).test(value);
+      break;
+    case 'REGEXP_EXACT_MATCH':
+      result = value !== null && new RegExp(`^(?:${values[0]})$`).test(value);
+      break;
+    case 'IN_LIST':
+      result = value !== null && values.indexOf(value) !== -1;
+      break;
+    case 'IS_NULL':
+      result = value === null || value === '';
+      break;
+    case 'BETWEEN':
+      result = !Number.isNaN(number) && number >= parseFloat(values[0]) && number <= parseFloat(values[1]);
+      break;
+    case 'NUMERIC_GREATER_THAN':
+      result = !Number.isNaN(number) && number > parseFloat(values[0]);
+      break;
+    case 'NUMERIC_GREATER_THAN_OR_EQUAL':
+      result = !Number.isNaN(number) && number >= parseFloat(values[0]);
+      break;
+    case 'NUMERIC_LESS_THAN':
+      result = !Number.isNaN(number) && number < parseFloat(values[0]);
+      break;
+    case 'NUMERIC_LESS_THAN_OR_EQUAL':
+      result = !Number.isNaN(number) && number <= parseFloat(values[0]);
+      break;
+    default:
+      result = false;
+  }
+
+  return filter.type === 'EXCLUDE' ? !result : result;
+}
+
+function matchesFilters(row: DataTableRow, filters: LookerFilters) {
+  return filters.every((orGroup) => orGroup.some((filter) => matchesFilter(row[filter.fieldName], filter)));
+}
+
+function escapeForPcre(value: string) {
+  return value.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&');
+}
+
+const HTML_ENTITY_VARIANTS: Record<string, string[]> = {
+  '&': ['&amp;'],
+  '<': ['&lt;'],
+  '>': ['&gt;'],
+  '"': ['&quot;'],
+  "'": ['&#0?39;', '&apos;'],
+};
+
+function percentEncodedPattern(char: string) {
+  let encoded = encodeURIComponent(char);
+  if (encoded === char) {
+    encoded = `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return encoded.replace(/[A-F]/g, (hex) => `[${hex}${hex.toLowerCase()}]`);
+}
+
+function toStoredValuePattern(value: string) {
+  return Array.from(value).map((char) => {
+    if (/[A-Za-z0-9]/.test(char)) {
+      return char;
+    }
+    const variants = [escapeForPcre(char), percentEncodedPattern(char), ...(HTML_ENTITY_VARIANTS[char] || [])];
+    if (char === ' ') {
+      variants.push('\\+');
+    }
+    return `(?:${variants.join('|')})`;
+  }).join('');
+}
+
+function toPcreFromLookerRegex(value: string) {
+  return value.replace(/\\\//g, '/');
+}
+
+function filterToPatternCondition(filter: LookerFilter): string | null {
+  const values = filter.values || [];
+  if (filter.operator !== 'IS_NULL' && (!values.length || values.some((v) => typeof v !== 'string' || v === ''))) {
+    return null;
+  }
+
+  let condition: string;
+  switch (filter.operator) {
+    case 'EQUALS':
+      condition = `${toStoredValuePattern(values[0])}\\z`;
+      break;
+    case 'IN_LIST':
+      condition = `(?:${values.map(toStoredValuePattern).join('|')})\\z`;
+      break;
+    case 'CONTAINS':
+      condition = `[\\s\\S]*?${toStoredValuePattern(values[0])}`;
+      break;
+    case 'REGEXP_PARTIAL_MATCH':
+      condition = `[\\s\\S]*?(?:${toPcreFromLookerRegex(values[0])})`;
+      break;
+    case 'REGEXP_EXACT_MATCH':
+      condition = `(?:${toPcreFromLookerRegex(values[0])})\\z`;
+      break;
+    case 'IS_NULL':
+      condition = '\\z';
+      break;
+    default:
+      return null;
+  }
+
+  return filter.type === 'EXCLUDE' ? `(?!${condition})` : `(?=${condition})`;
+}
+
+function filtersToPattern(filters: LookerFilters): string | null {
+  const groups: string[] = [];
+  for (const orGroup of filters) {
+    const conditions = orGroup.map(filterToPatternCondition);
+    if (conditions.some((condition) => condition === null)) {
+      return null;
+    }
+    groups.push(conditions.length === 1 ? conditions[0] : `(?:${conditions.join('|')})`);
+  }
+
+  const pattern = `(?-i)^${groups.join('')}`;
+  return pattern.length > MAX_FILTER_PATTERN_LENGTH ? null : pattern;
+}
+
+function getFilterFieldNames(filters: LookerFilters): string[] {
+  const names: string[] = [];
+  filters.forEach((orGroup) => orGroup.forEach(({ fieldName }) => {
+    if (names.indexOf(fieldName) === -1) {
+      names.push(fieldName);
+    }
+  }));
+  return names;
+}
+
+function getExtremeColumns(fields: { name: string }[]) {
+  return fields.map(({ name }) => name).filter((name) => EXTREME_COLUMN_PATTERN.test(name));
+}
+
+function withoutRowLimit(request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>) {
+  return { ...request, configParams: { ...request.configParams, filter_limit: undefined } };
+}
+
+function totalsMatchRows(totals: DataTableRow[], rows: DataTableRow[], column: string) {
+  const sums: Record<string, number> = {};
+  rows.forEach((row) => {
+    const key = `${row.date ?? ''}`;
+    sums[key] = (sums[key] || 0) + (parseFloat(row[column] as string) || 0);
+  });
+  if (totals.length !== Object.keys(sums).length) {
+    return false;
+  }
+  return totals.every((total) => {
+    const expected = sums[`${total.date ?? ''}`] || 0;
+    const actual = parseFloat(total[column] as string) || 0;
+    return Math.abs(actual - expected) <= Math.max(0.01, Math.abs(expected) * 0.0001);
+  });
+}
+
+function applyRowExtremes(totals: DataTableRow[], rows: DataTableRow[], columns: string[]): DataTableRow[] {
+  if (!columns.length) {
+    return totals;
+  }
+
+  const rowsByDate: Record<string, DataTableRow[]> = {};
+  rows.forEach((row) => {
+    const key = `${row.date ?? ''}`;
+    rowsByDate[key] = rowsByDate[key] || [];
+    rowsByDate[key].push(row);
+  });
+
+  return totals.map((total) => {
+    const result = { ...total };
+    const dateRows = rowsByDate[`${total.date ?? ''}`] || [];
+    columns.forEach((column) => {
+      const isMax = column.startsWith('max_');
+      const value = dateRows.reduce((acc: number | null, row) => {
+        const v = parseFloat(row[column] as string);
+        if (Number.isNaN(v)) {
+          return acc;
+        }
+        if (acc === null) {
+          return v;
+        }
+        return isMax ? Math.max(acc, v) : Math.min(acc, v);
+      }, null);
+      if (value !== null) {
+        result[column] = value;
+      }
+    });
+    return result;
+  });
+}
+
+function getPatternFilteredTotals(
+  request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>,
+  filters: LookerFilters,
+  displayFields: { name: string }[],
+  reportMetadata: Api.ReportMetadata,
+): TotalModeResult | null {
+  const filterFieldNames = getFilterFieldNames(filters);
+  if (filterFieldNames.length !== 1) {
+    return null;
+  }
+
+  const pattern = filtersToPattern(filters);
+  if (pattern === null) {
+    return null;
+  }
+
+  const fieldName = filterFieldNames[0];
+  const isTopLevelDimension = !!reportMetadata.dimensions && Object.keys(reportMetadata.dimensions)[0] === fieldName;
+  if (!isTopLevelDimension && FLAT_TOTALS_UNSUPPORTED_METHODS.includes(getApiMethod(request))) {
+    return null;
+  }
+
+  const params = isTopLevelDimension
+    ? { flat: '0', filter_column: 'label', filter_pattern: pattern }
+    : { ...FLAT_TOTAL_PARAMS, filter_column: fieldName, filter_pattern: pattern };
+
+  const totals = getReportData(request, displayFields, [], { ...params, filter_truncate: '0' }) as DataTableRow[];
+  if (!totals.length) {
+    return null;
+  }
+
+  const extremeColumns = isTopLevelDimension ? [] : getExtremeColumns(displayFields);
+  if (!extremeColumns.length) {
+    return { reportData: totals, filtersApplied: true };
+  }
+
+  const rows = getReportData(withoutRowLimit(request), [], ['label', ...extremeColumns], params) as DataTableRow[];
+  return { reportData: applyRowExtremes(totals, rows, extremeColumns), filtersApplied: true };
+}
+
+function getLabelListFilteredTotals(
+  request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>,
+  filters: LookerFilters,
+  displayFields: { name: string }[],
+  reportMetadata: Api.ReportMetadata,
+): TotalModeResult | null {
+  if (FLAT_TOTALS_UNSUPPORTED_METHODS.includes(getApiMethod(request))) {
+    return null;
+  }
+
+  const filterFieldNames = getFilterFieldNames(filters);
+  const checkColumn = Object.keys(reportMetadata.metrics || {})[0];
+  const checkColumns = checkColumn ? [checkColumn] : [];
+  const extremeColumns = getExtremeColumns(displayFields);
+
+  const rows = getReportData(
+    withoutRowLimit(request),
+    [],
+    ['label', ...filterFieldNames, ...checkColumns, ...extremeColumns],
+    FLAT_TOTAL_PARAMS,
+  ) as DataTableRow[];
+  if (rows.length && filterFieldNames.some((name) => rows.every((row) => typeof row[name] === 'undefined'))) {
+    return null;
+  }
+
+  const labels: string[] = [];
+  const matchingRows: DataTableRow[] = [];
+  rows.forEach((row) => {
+    if (!matchesFilters(row, filters)) {
+      return;
+    }
+    matchingRows.push(row);
+    const label = `${row.label}`;
+    if (labels.indexOf(label) === -1) {
+      labels.push(label);
+    }
+  });
+
+  if (!labels.length) {
+    return { reportData: [], filtersApplied: true };
+  }
+
+  const pattern = `(?-i)^(?:${labels.map(toStoredValuePattern).join('|')})$`;
+  if (pattern.length > MAX_FILTER_PATTERN_LENGTH) {
+    return null;
+  }
+
+  const totals = getReportData(request, displayFields, checkColumns, {
+    ...FLAT_TOTAL_PARAMS,
+    filter_truncate: '0',
+    filter_column: 'label',
+    filter_pattern: pattern,
+  }) as DataTableRow[];
+
+  if (checkColumn && !totalsMatchRows(totals, matchingRows, checkColumn)) {
+    debugLog('getLabelListFilteredTotals(): merged total does not match the matching rows', checkColumn);
+    return null;
+  }
+
+  return { reportData: applyRowExtremes(totals, matchingRows, extremeColumns), filtersApplied: true };
+}
+
+function getTotalModeData(
+  request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>,
+  fields: GoogleAppsScript.Data_Studio.Fields,
+  requestedFields: { name: string }[],
+  reportMetadata: Api.ReportMetadata,
+): TotalModeResult | null {
+  if (!isTotalModeEnabled(request)) {
+    return null;
+  }
+
+  const displayFields = requestedFields.filter((f) => !isForFilterOnly(f));
+  const hasReportDimension = displayFields.some(({ name }) => !DATE_DIMENSIONS[name] && fields.getFieldById(name).isDimension());
+  if (hasReportDimension) {
+    return null;
+  }
+
+  const filters = request.dimensionsFilters || [];
+  if (!filters.length) {
+    return {
+      reportData: getReportData(request, displayFields, [], { filter_truncate: '0', flat: '0' }) as DataTableRow[],
+      filtersApplied: false,
+    };
+  }
+
+  const canApplyFilters = filters.every((orGroup) => orGroup.every((filter) => ROW_FILTER_OPERATORS.includes(filter.operator)
+    && !!fields.getFieldById(filter.fieldName)
+    && fields.getFieldById(filter.fieldName).isDimension()
+    && !DATE_DIMENSIONS[filter.fieldName]));
+  if (!canApplyFilters) {
+    return null;
+  }
+
+  return getPatternFilteredTotals(request, filters, displayFields, reportMetadata)
+    || getLabelListFilteredTotals(request, filters, displayFields, reportMetadata);
+}
+
 export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>) {
   return callWithUserFriendlyErrorHandling(`getData(${request.configParams?.report})`, () => {
     debugLog('getData(): request is', request);
@@ -551,7 +953,25 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
     // field instances can be garbage collected if we don't request them specifically first
     const requestedFieldObjects = requestedFields.map(({ name }) => fields.getFieldById(name));
 
-    let reportData = getReportData(request, requestedFields);
+    let outputFields = requestedFields;
+    let outputFieldObjects = requestedFieldObjects;
+    let outputSchema = fields;
+    let filtersApplied = false;
+
+    let reportData;
+    const modeData = getTotalModeData(request, fields, requestedFields, reportMetadata);
+    if (modeData) {
+      reportData = modeData.reportData;
+      filtersApplied = modeData.filtersApplied;
+      if (filtersApplied) {
+        outputFields = requestedFields.filter((f) => !isForFilterOnly(f));
+        outputSchema = getFieldsFromReportMetadata(reportMetadata, goals, siteCurrency, outputFields.map((r) => r.name));
+        outputFieldObjects = outputFields.map(({ name }) => outputSchema.getFieldById(name));
+      }
+    } else {
+      reportData = getReportData(request, requestedFields);
+    }
+
     if (reportData === null) {
       const reportParams = JSON.parse(request.configParams.report);
       throwUnexpectedError(new Error(`The "${reportParams.apiModule}.${reportParams.apiAction}" report cannot be found in the Matomo's report metadata.`), 'getData()');
@@ -562,7 +982,7 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
     reportData = Array.isArray(reportData) ? reportData : [reportData];
 
     const data = reportData.map((row) => {
-      const fieldValues = requestedFields
+      const fieldValues = outputFields
         .map(({ name }, index) => {
           let matomoType = reportMetadata?.metricTypes?.[name];
           if (DATE_DIMENSIONS[name]) {
@@ -605,7 +1025,7 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
           }
 
           // no value found
-          const field = requestedFieldObjects[index];
+          const field = outputFieldObjects[index];
           if (field.isDimension()
             && request.configParams.filter_limit
             && parseInt(request.configParams.filter_limit, 10) > 0
@@ -627,9 +1047,9 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
     });
 
     const result = {
-      schema: fields.build(),
+      schema: outputSchema.build(),
       rows: data,
-      filtersApplied: false,
+      filtersApplied,
     };
 
     debugLog('getData(): result is', { ...result, rows: 'redacted' });
