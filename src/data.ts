@@ -565,6 +565,10 @@ const TOTALS_UNSUPPORTED_METHODS = [
   'UsersFlow.getUsersFlowPretty',
 ];
 
+const TOTALS_SOURCE_ACTIONS: Record<string, string> = {
+  'Referrers.getAll': 'getReferrerType',
+};
+
 const NON_ADDITIVE_METRICS = [
   'nb_uniq_visitors',
   'nb_users',
@@ -593,6 +597,17 @@ function getApiMethod(request: GoogleAppsScript.Data_Studio.Request<ConnectorPar
   return `${reportParams.apiModule}.${reportParams.apiAction}`;
 }
 
+function withTotalsSourceReport(request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>) {
+  const sourceAction = TOTALS_SOURCE_ACTIONS[getApiMethod(request)];
+  if (!sourceAction) {
+    return request;
+  }
+
+  const reportParams = JSON.parse(request.configParams.report) as Record<string, string>;
+  const report = JSON.stringify({ ...reportParams, apiAction: sourceAction });
+  return { ...request, configParams: { ...request.configParams, report } };
+}
+
 function isTotalModeEnabled(request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>) {
   if (['0', 'off', 'false'].includes(`${env.TOTALS_MODE}`.toLowerCase())) {
     return false;
@@ -606,7 +621,6 @@ function isTotalModeEnabled(request: GoogleAppsScript.Data_Studio.Request<Connec
   const apiMethod = getApiMethod(request);
   return !/\.get$/.test(apiMethod)
     && apiMethod !== 'MultiSites.getAll'
-    && !SHOW_COLUMNS_UNSUPPORTED_METHODS.includes(apiMethod)
     && !TOTALS_UNSUPPORTED_METHODS.includes(apiMethod);
 }
 
@@ -1005,7 +1019,7 @@ function getTotalModeData(
   const filters = request.dimensionsFilters || [];
   if (!filters.length) {
     return {
-      reportData: getReportData(request, displayFields, [], { filter_truncate: '0', flat: '0' }) as DataTableRow[],
+      reportData: getReportData(withTotalsSourceReport(request), displayFields, [], { filter_truncate: '0', flat: '0' }) as DataTableRow[],
       filtersApplied: false,
     };
   }
