@@ -836,7 +836,6 @@ function getCheckColumnCandidates(reportMetadata: Api.ReportMetadata) {
   return candidates.slice(0, MAX_CHECK_COLUMNS);
 }
 
-
 function totalsMatchRows(totals: DataTableRow[], rows: DataTableRow[], column: string) {
   const sums: Record<string, number> = {};
   rows.forEach((row) => {
@@ -916,7 +915,7 @@ function getPatternFilteredTotals(
 
   const totals = getReportData(request, displayFields, [], { ...params, filter_truncate: '0' }) as DataTableRow[];
   if (!totals.length) {
-    return null;
+    return { reportData: [], filtersApplied: true };
   }
 
   const extremeColumns = isTopLevelDimension ? [] : getExtremeColumns(displayFields);

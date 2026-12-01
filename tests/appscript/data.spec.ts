@@ -481,7 +481,8 @@ describe('data', () => {
 
       let referenceRows: Row[];
 
-      async function getEventsData(
+      async function getReportData(
+        report: string,
         fields: { name: string; forFilterOnly?: boolean }[],
         dimensionsFilters?: unknown[][],
         extraConfigParams: Record<string, unknown> = {},
@@ -489,7 +490,7 @@ describe('data', () => {
         return Clasp.run('getData', {
           configParams: {
             idsite: env.APPSCRIPT_TEST_IDSITE,
-            report: EVENTS_REPORT,
+            report,
             ...extraConfigParams,
           },
           dateRange: DATE_RANGE,
@@ -498,8 +499,20 @@ describe('data', () => {
         });
       }
 
+      async function getEventsData(
+        fields: { name: string; forFilterOnly?: boolean }[],
+        dimensionsFilters?: unknown[][],
+        extraConfigParams: Record<string, unknown> = {},
+      ): Promise<any> {
+        return getReportData(EVENTS_REPORT, fields, dimensionsFilters, extraConfigParams);
+      }
+
       function sumEvents(rows: Row[]) {
         return rows.reduce((sum, row) => sum + row.events, 0);
+      }
+
+      function sumColumn(result: any, index: number) {
+        return result.rows.reduce((sum: number, { values }) => sum + parseFloat(values[index]), 0);
       }
 
       function filterFor(fieldName: string, values: string[], operator = 'EQUALS', type = 'INCLUDE') {
@@ -592,7 +605,12 @@ describe('data', () => {
       });
 
       it('should apply filters on two dimensions', async () => {
-        const { name, action } = referenceRows[0];
+        const pair = referenceRows.find((row) => referenceRows.some(
+          (other) => other.name !== row.name && other.action === row.action,
+        ));
+        expect(pair).toBeDefined();
+        const { name, action } = pair;
+        const expected = sumEvents(referenceRows.filter((row) => row.name !== name && row.action === action));
 
         const result = await getEventsData(
           [
@@ -607,8 +625,98 @@ describe('data', () => {
         );
 
         expect(result.filtersApplied).toBe(true);
-        expect(parseFloat(result.rows[0]?.values[0] ?? '0'))
-          .toEqual(sumEvents(referenceRows.filter((row) => row.name !== name && row.action === action)));
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(expected);
+      });
+
+      it('should apply an IN_LIST filter', async () => {
+        const names = referenceRows
+          .map(({ name }) => name)
+          .filter((name, index, all) => all.indexOf(name) === index)
+          .slice(0, 2);
+
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
+          [[filterFor('Events_EventName', names, 'IN_LIST')]],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(sumEvents(referenceRows.filter((row) => names.includes(row.name))));
+      });
+
+      it('should apply a CONTAINS filter', async () => {
+        const part = referenceRows[0].name.substring(1);
+
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
+          [[filterFor('Events_EventName', [part], 'CONTAINS')]],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(sumEvents(referenceRows.filter((row) => row.name.includes(part))));
+      });
+
+      it('should return no rows when no row matches the filter', async () => {
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
+          [[filterFor('Events_EventName', ['no event has this name'])]],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(result.rows).toHaveLength(0);
+      });
+
+      it('should apply a filter when the Default Row Limit is set', async () => {
+        const { name } = referenceRows[0];
+
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
+          [[filterFor('Events_EventName', [name])]],
+          { filter_limit: 1 },
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(sumEvents(referenceRows.filter((row) => row.name === name)));
+      });
+
+      it('should let Looker Studio apply a regular expression filter when the rows reach the Default Row Limit', async () => {
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
+          [[filterFor('Events_EventName', ['.'], 'REGEXP_PARTIAL_MATCH')]],
+          { filter_limit: 1 },
+        );
+
+        expect(result.filtersApplied).toBe(false);
+      });
+
+      it('should use the Channel Type total for All Channels', async () => {
+        const reference = await getReportData(
+          JSON.stringify({ apiModule: 'Referrers', apiAction: 'getReferrerType' }),
+          [{ name: 'label' }, { name: 'nb_visits' }],
+        );
+
+        const result = await getReportData(
+          JSON.stringify({ apiModule: 'Referrers', apiAction: 'getAll' }),
+          [{ name: 'nb_visits' }],
+        );
+
+        expect(reference.rows.length).toBeGreaterThan(0);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(sumColumn(reference, 1));
+      });
+
+      it('should return one total row for a Contents report', async () => {
+        const report = JSON.stringify({ apiModule: 'Contents', apiAction: 'getContentNames' });
+        const reference = await getReportData(report, [{ name: 'label' }, { name: 'nb_impressions' }]);
+
+        const result = await getReportData(report, [{ name: 'nb_impressions' }]);
+
+        expect(reference.rows.length).toBeGreaterThan(0);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(sumColumn(reference, 1));
       });
 
       it('should apply a regular expression filter to the labels that Looker Studio shows', async () => {
