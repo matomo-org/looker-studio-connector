@@ -635,7 +635,7 @@ function toFilterRegExp(filter: LookerFilter): RegExp | null {
   }
 
   try {
-    return new RegExp(filter.operator === 'REGEXP_EXACT_MATCH' ? `^(?:${value})$` : value);
+    return new RegExp(filter.operator === 'REGEXP_EXACT_MATCH' ? `^(?:${value})$` : value, 'u');
   } catch (e) {
     return null;
   }

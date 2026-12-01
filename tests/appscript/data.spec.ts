@@ -625,10 +625,15 @@ describe('data', () => {
           .toEqual(sumEvents(referenceRows.filter((row) => row.name.startsWith(prefix))));
       });
 
-      it('should let Looker Studio apply a regular expression filter that is not valid in JavaScript', async () => {
+      it.each([
+        '(?i)cart',
+        'cart\\z',
+        '\\pL',
+        '[[:digit:]]',
+      ])('should let Looker Studio apply the regular expression filter %s', async (regExp) => {
         const result = await getEventsData(
           [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
-          [[filterFor('Events_EventName', ['(?i)cart'], 'REGEXP_PARTIAL_MATCH')]],
+          [[filterFor('Events_EventName', [regExp], 'REGEXP_PARTIAL_MATCH')]],
         );
 
         expect(result.filtersApplied).toBe(false);
