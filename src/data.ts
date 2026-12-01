@@ -707,16 +707,22 @@ function matchesFilters(row: DataTableRow, filters: LookerFilters, regExps: Map<
   return filters.every((orGroup) => orGroup.some((filter) => matchesFilter(row[filter.fieldName], filter, regExps.get(filter))));
 }
 
+function toPcreHexEscape(char: string) {
+  return `\\x${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
+}
+
 function escapeForPcre(value: string) {
-  return value.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&');
+  return value
+    .replace(/[\\^$.|?*+()[\]{}]/g, '\\$&')
+    .replace(/[&'"<>\r\n\0]/g, toPcreHexEscape);
 }
 
 const HTML_ENTITY_VARIANTS: Record<string, string[]> = {
-  '&': ['&amp;'],
-  '<': ['&lt;'],
-  '>': ['&gt;'],
-  '"': ['&quot;'],
-  "'": ['&#0?39;', '&apos;'],
+  '&': ['\\x26amp;'],
+  '<': ['\\x26lt;'],
+  '>': ['\\x26gt;'],
+  '"': ['\\x26quot;'],
+  "'": ['\\x26#0?39;', '\\x26apos;'],
 };
 
 function percentEncodedPattern(char: string) {
