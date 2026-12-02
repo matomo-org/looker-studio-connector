@@ -658,6 +658,81 @@ describe('data', () => {
         expect(parseFloat(result.rows[0].values[0])).toEqual(sumEvents(referenceRows.filter((row) => row.name.includes(part))));
       });
 
+      it.each([
+        '&',
+        "'",
+        'é',
+        '(',
+        '|',
+      ])('should apply filters on an event name that contains %s', async (char) => {
+        const name = referenceRows.map((row) => row.name).find((value) => value.includes(char));
+        expect(name).toBeDefined();
+        const part = name.substring(name.indexOf(char), name.indexOf(char) + 3);
+        const fields = [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }];
+
+        const equals = await getEventsData(fields, [[filterFor('Events_EventName', [name])]]);
+        const excluded = await getEventsData(fields, [[filterFor('Events_EventName', [name], 'EQUALS', 'EXCLUDE')]]);
+        const contains = await getEventsData(fields, [[filterFor('Events_EventName', [part], 'CONTAINS')]]);
+
+        expect(equals.filtersApplied).toBe(true);
+        expect(parseFloat(equals.rows[0].values[0])).toEqual(sumEvents(referenceRows.filter((row) => row.name === name)));
+        expect(excluded.filtersApplied).toBe(true);
+        expect(parseFloat(excluded.rows[0].values[0])).toEqual(sumEvents(referenceRows.filter((row) => row.name !== name)));
+        expect(contains.filtersApplied).toBe(true);
+        expect(parseFloat(contains.rows[0].values[0])).toEqual(sumEvents(referenceRows.filter((row) => row.name.includes(part))));
+      });
+
+      it('should apply an OR group on one dimension', async () => {
+        const [first, second] = referenceRows
+          .map(({ name }) => name)
+          .filter((name, index, all) => all.indexOf(name) === index);
+
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
+          [[filterFor('Events_EventName', [first]), filterFor('Events_EventName', [second])]],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0]))
+          .toEqual(sumEvents(referenceRows.filter((row) => row.name === first || row.name === second)));
+      });
+
+      it('should apply an OR group on two dimensions', async () => {
+        const { name } = referenceRows[0];
+        const { action } = referenceRows.find((row) => row.name !== name);
+
+        const result = await getEventsData(
+          [
+            { name: 'nb_events' },
+            { name: 'Events_EventName', forFilterOnly: true },
+            { name: 'Events_EventAction', forFilterOnly: true },
+          ],
+          [[filterFor('Events_EventName', [name]), filterFor('Events_EventAction', [action])]],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(result.rows).toHaveLength(1);
+        expect(parseFloat(result.rows[0].values[0]))
+          .toEqual(sumEvents(referenceRows.filter((row) => row.name === name || row.action === action)));
+      });
+
+      it.each([
+        'INCLUDE',
+        'EXCLUDE',
+      ])('should apply an %s IS_NULL filter', async (type) => {
+        const expected = referenceRows.filter((row) => (type === 'INCLUDE') === !row.action);
+
+        const result = await getEventsData(
+          [{ name: 'nb_events' }, { name: 'Events_EventAction', forFilterOnly: true }],
+          [[filterFor('Events_EventAction', [], 'IS_NULL', type)]],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(result.rows).toHaveLength(expected.length ? 1 : 0);
+        expect(sumColumn(result, 0)).toEqual(sumEvents(expected));
+      });
+
       it('should return no rows when no row matches the filter', async () => {
         const result = await getEventsData(
           [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
