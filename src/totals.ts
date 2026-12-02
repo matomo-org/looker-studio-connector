@@ -46,6 +46,8 @@ const FLAT_TOTAL_PARAMS = { flat: '1', expanded: '1' };
 
 const EXTREME_COLUMN_PATTERN = /^(max|min)_/;
 
+const SUMMARY_ROW_LABEL_PATTERN = '-1\\z';
+
 const toNumber = (value: string | null) => (value === null ? NaN : parseFloat(value));
 
 const FILTER_MATCHERS: Record<string, ValueMatcher> = {
@@ -211,7 +213,7 @@ function filterToPatternCondition(filter: LookerFilter): string | null {
   return filter.type === 'EXCLUDE' ? `(?!${condition})` : `(?=${condition})`;
 }
 
-function filtersToPattern(filters: LookerFilters): string | null {
+function filtersToPattern(filters: LookerFilters, summaryRowMatches?: boolean): string | null {
   const groups: string[] = [];
   for (const orGroup of filters) {
     const conditions = orGroup.map(filterToPatternCondition);
@@ -221,7 +223,15 @@ function filtersToPattern(filters: LookerFilters): string | null {
     groups.push(conditions.length === 1 ? conditions[0] : `(?:${conditions.join('|')})`);
   }
 
-  const pattern = `(?-i)^${groups.join('')}`;
+  let condition = groups.join('');
+  if (typeof summaryRowMatches === 'boolean') {
+    condition = `(?!${SUMMARY_ROW_LABEL_PATTERN})${condition}`;
+    if (summaryRowMatches) {
+      condition = `(?:${SUMMARY_ROW_LABEL_PATTERN}|${condition})`;
+    }
+  }
+
+  const pattern = `(?-i)^${condition}`;
   return pattern.length > MAX_FILTER_PATTERN_LENGTH ? null : pattern;
 }
 
@@ -309,6 +319,22 @@ function applyRowExtremes(totals: DataTableRow[], rows: DataTableRow[], columns:
   });
 }
 
+function doesSummaryRowMatch(request: ConnectorRequest, filters: LookerFilters, fieldName: string): boolean | null {
+  const matchesRow = toRowMatcher(filters);
+  if (!matchesRow) {
+    return null;
+  }
+
+  const summaryRows = getReportData(request, [], ['label'], {
+    flat: '0',
+    filter_column: 'label',
+    filter_pattern: `^${SUMMARY_ROW_LABEL_PATTERN}`,
+    filter_truncate: undefined,
+  }) as DataTableRow[];
+
+  return summaryRows.length > 0 && matchesRow({ [fieldName]: summaryRows[0].label } as DataTableRow);
+}
+
 function getPatternFilteredTotals(
   request: ConnectorRequest,
   filters: LookerFilters,
@@ -320,7 +346,7 @@ function getPatternFilteredTotals(
     return null;
   }
 
-  const pattern = filtersToPattern(filters);
+  let pattern = filtersToPattern(filters);
   if (pattern === null) {
     return null;
   }
@@ -329,6 +355,14 @@ function getPatternFilteredTotals(
   const isTopLevelDimension = !!reportMetadata.dimensions && Object.keys(reportMetadata.dimensions)[0] === fieldName;
   if (!isTopLevelDimension && FLAT_TOTALS_UNSUPPORTED_METHODS.includes(getApiMethod(request))) {
     return null;
+  }
+
+  if (isTopLevelDimension) {
+    const summaryRowMatches = doesSummaryRowMatch(request, filters, fieldName);
+    pattern = summaryRowMatches === null ? null : filtersToPattern(filters, summaryRowMatches);
+    if (pattern === null) {
+      return null;
+    }
   }
 
   const params = isTopLevelDimension
