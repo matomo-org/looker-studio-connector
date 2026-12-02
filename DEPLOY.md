@@ -77,6 +77,10 @@ Also note that each variable can also be set dynamically as a Script Property in
   passed since we started trying. This variable controls how long to wait before the connector just gives up
   and stops retrying.
 
+* `TOTALS_MODE`: when a chart requests a metric without a report dimension (for example a scorecard, a table
+  total or the "Others" value of a pie chart), the connector asks Matomo to calculate the total. Set this
+  variable to `off` to turn this off for all users and use the earlier behavior. By default this is set to `on`.
+
 * `API_REQUEST_EXTRA_HEADERS`: extra HTTP headers to send in requests to Matomo. For use during development
   if using, for example, a localhost tunneling service like ngrok. Should be set to a JSON stringified object
   such as `{"ngrok-skip-browser-warning":"1"}`.

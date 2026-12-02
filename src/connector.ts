@@ -13,6 +13,7 @@ export interface ConnectorParams {
   filter_limit?: string;
   hierarchical?: boolean; // if false, flat=1, otherwise flat=0 (done this way so we default to flat)
   language?: string;
+  disable_report_totals?: boolean;
 }
 
 export default DataStudioApp.createCommunityConnector();
