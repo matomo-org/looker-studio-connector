@@ -733,6 +733,45 @@ describe('data', () => {
         expect(sumColumn(result, 0)).toEqual(sumEvents(expected));
       });
 
+      it.each([
+        ['VisitTime', 'getVisitInformationPerServerTime'],
+        ['VisitorInterest', 'getNumberOfVisitsPerPage'],
+      ])('should apply filters to the labels that %s.%s shows', async (apiModule, apiAction) => {
+        const report = JSON.stringify({ apiModule, apiAction });
+        const reference = await getReportData(report, [{ name: 'label' }, { name: 'nb_visits' }]);
+        const rows = reference.rows.map(({ values }) => ({ label: values[0], visits: parseFloat(values[1]) }));
+        const label = rows.find((row) => row.visits > 0)?.label;
+        expect(label).toBeDefined();
+        const fields = [{ name: 'nb_visits' }, { name: 'label', forFilterOnly: true }];
+
+        const equals = await getReportData(report, fields, [[filterFor('label', [label])]]);
+        const excluded = await getReportData(report, fields, [[filterFor('label', [label], 'EQUALS', 'EXCLUDE')]]);
+
+        const sumVisits = (matching: typeof rows) => matching.reduce((sum, row) => sum + row.visits, 0);
+        expect(equals.filtersApplied).toBe(true);
+        expect(parseFloat(equals.rows[0].values[0])).toEqual(sumVisits(rows.filter((row) => row.label === label)));
+        expect(excluded.filtersApplied).toBe(true);
+        expect(parseFloat(excluded.rows[0].values[0])).toEqual(sumVisits(rows.filter((row) => row.label !== label)));
+      });
+
+      it('should apply a filter on a page title that contains %', async () => {
+        const report = JSON.stringify({ apiModule: 'Actions', apiAction: 'getPageTitles' });
+        const reference = await getReportData(report, [{ name: 'label' }, { name: 'nb_hits' }]);
+        const title = reference.rows.map(({ values }) => values[0]).find((value) => value.includes('%'));
+        expect(title).toBeDefined();
+
+        const result = await getReportData(
+          report,
+          [{ name: 'nb_hits' }, { name: 'label', forFilterOnly: true }],
+          [[filterFor('label', [title])]],
+        );
+
+        expect(result.filtersApplied).toBe(true);
+        expect(parseFloat(result.rows[0].values[0])).toEqual(reference.rows
+          .filter(({ values }) => values[0] === title)
+          .reduce((sum: number, { values }) => sum + parseFloat(values[1]), 0));
+      });
+
       it('should return no rows when no row matches the filter', async () => {
         const result = await getEventsData(
           [{ name: 'nb_events' }, { name: 'Events_EventName', forFilterOnly: true }],
