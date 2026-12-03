@@ -36,6 +36,32 @@ const TOTALS_SOURCE_ACTIONS: Record<string, string> = {
   'Referrers.getAll': 'getReferrerType',
 };
 
+const STORED_LABEL_COLUMNS: Record<string, string> = {
+  'DevicePlugins.getPlugin': 'DevicePlugins_Plugin',
+  'Goals.getDaysToConversion': 'Goals_DaysToConversion',
+  'Goals.getVisitsUntilConversion': 'Goals_VisitsUntilConversion',
+  'MediaAnalytics.getAudioHours': 'MediaAnalytics_Hour',
+  'MediaAnalytics.getAudioResources': 'MediaAnalytics_MediaResource',
+  'MediaAnalytics.getAudioTitles': 'MediaAnalytics_MediaTitle',
+  'MediaAnalytics.getGroupedAudioResources': 'MediaAnalytics_GroupedResource',
+  'MediaAnalytics.getGroupedVideoResources': 'MediaAnalytics_GroupedResource',
+  'MediaAnalytics.getPlayers': 'MediaAnalytics_PlayerName',
+  'MediaAnalytics.getVideoHours': 'MediaAnalytics_Hour',
+  'MediaAnalytics.getVideoResolutions': 'MediaAnalytics_Resolution',
+  'MediaAnalytics.getVideoResources': 'MediaAnalytics_MediaResource',
+  'MediaAnalytics.getVideoTitles': 'MediaAnalytics_MediaTitle',
+  'VisitTime.getVisitInformationPerLocalTime': 'VisitTime_LocalTime',
+  'VisitTime.getVisitInformationPerServerTime': 'CoreHome_VisitFirstActionTime',
+  'VisitorInterest.getNumberOfVisitsByDaysSinceLast': 'VisitorInterest_VisitorDaysSinceLast',
+  'VisitorInterest.getNumberOfVisitsByVisitCount': 'VisitorInterest_VisitsbyVisitNumber',
+  'VisitorInterest.getNumberOfVisitsPerPage': 'VisitorInterest_PagesPerVisit',
+  'VisitorInterest.getNumberOfVisitsPerVisitDuration': 'VisitorInterest_VisitDuration',
+};
+
+const PATTERN_TOTALS_UNSUPPORTED_METHODS = [
+  'Contents.getContentNames',
+];
+
 const NON_ADDITIVE_METRIC_PATTERN = /(uniq_visitors|nb_users)$/;
 
 const PREFERRED_CHECK_COLUMNS = ['nb_visits', 'nb_hits', 'nb_events', 'nb_conversions'];
@@ -352,8 +378,13 @@ function getPatternFilteredTotals(
   }
 
   const fieldName = filterFieldNames[0];
+  const apiMethod = getApiMethod(request);
+  if (fieldName === 'label' && (STORED_LABEL_COLUMNS[apiMethod] || PATTERN_TOTALS_UNSUPPORTED_METHODS.includes(apiMethod))) {
+    return null;
+  }
+
   const isTopLevelDimension = !!reportMetadata.dimensions && Object.keys(reportMetadata.dimensions)[0] === fieldName;
-  if (!isTopLevelDimension && FLAT_TOTALS_UNSUPPORTED_METHODS.includes(getApiMethod(request))) {
+  if (!isTopLevelDimension && FLAT_TOTALS_UNSUPPORTED_METHODS.includes(apiMethod)) {
     return null;
   }
 
@@ -401,10 +432,11 @@ function getLabelListFilteredTotals(
   const filterFieldNames = getFilterFieldNames(filters);
   const checkColumns = getCheckColumnCandidates(reportMetadata);
   const extremeColumns = getExtremeColumns(displayFields);
+  const patternColumn = STORED_LABEL_COLUMNS[getApiMethod(request)] || 'label';
 
   const rows = getRowsWithinLimit(
     request,
-    ['label', ...filterFieldNames, ...checkColumns, ...extremeColumns],
+    unique(['label', patternColumn, ...filterFieldNames, ...checkColumns, ...extremeColumns]),
     FLAT_TOTAL_PARAMS,
   );
   if (!rows) {
@@ -419,7 +451,12 @@ function getLabelListFilteredTotals(
     return { reportData: [], filtersApplied: true };
   }
 
-  const labels = unique(matchingRows.map((row) => `${row.label}`));
+  if (matchingRows.some((row) => typeof row[patternColumn] === 'undefined' || row[patternColumn] === null)) {
+    debugLog('getLabelListFilteredTotals(): a matching row has no value in the pattern column', patternColumn);
+    return null;
+  }
+
+  const labels = unique(matchingRows.map((row) => `${row[patternColumn]}`));
   const pattern = `(?-i)^(?:${labels.map(toStoredValuePattern).join('|')})$`;
   if (pattern.length > MAX_FILTER_PATTERN_LENGTH) {
     return null;
@@ -434,7 +471,7 @@ function getLabelListFilteredTotals(
   const totals = getReportData(request, displayFields, checkColumns, {
     ...FLAT_TOTAL_PARAMS,
     filter_truncate: '0',
-    filter_column: 'label',
+    filter_column: patternColumn,
     filter_pattern: pattern,
   }) as DataTableRow[];
 
