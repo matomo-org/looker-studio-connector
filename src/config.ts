@@ -248,6 +248,14 @@ const CONFIG_STEPS = <ConfigStep[]>[
         .setHelpText('A number that sets the maximum number of rows fetched from Matomo. By default the connector will try '
           + 'and fetch every row of the report you selected, but in some cases this can be too much data, and Looker Studio '
           + 'will time out trying to get it all. In this case you may want to set a hard limit here.');
+
+      config
+        .newCheckbox()
+        .setId('disable_report_totals')
+        .setName('Disable Matomo Totals')
+        .setAllowOverride(true)
+        .setHelpText('By default, scorecards, table totals and "Others" slices show totals that Matomo calculates. '
+          + 'Select this to use the earlier behavior, which can show the values of the first report row instead.');
     },
   },
 ];
