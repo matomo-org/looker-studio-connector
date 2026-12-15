@@ -51,6 +51,15 @@
         "allowOverride": true
       },
       "type": "TEXTINPUT"
+    },
+    {
+      "displayName": "Disable Matomo Totals",
+      "helpText": "By default, scorecards, table totals and \"Others\" slices show totals that Matomo calculates. Select this to use the earlier behavior, which can show the values of the first report row instead.",
+      "name": "disable_report_totals",
+      "parameterControl": {
+        "allowOverride": true
+      },
+      "type": "CHECKBOX"
     }
   ],
   "dateRangeRequired": true,

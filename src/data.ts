@@ -18,6 +18,7 @@ import {
 import { DataTableRow } from './api';
 import { debugLog } from './log';
 import { getReportMetadata } from './config';
+import { getTotalModeData, isForFilterOnly } from './totals';
 
 dayjs.extend(weekOfYear);
 
@@ -96,7 +97,7 @@ const MATOMO_SEMANTIC_TYPE_TO_LOOKER_MAPPING = {
   'unspecified': cc.FieldType.TEXT,
 };
 
-const DATE_DIMENSIONS = {
+export const DATE_DIMENSIONS = {
   date: {
     name: 'Date',
     type: cc.FieldType.YEAR_MONTH_DAY,
@@ -255,10 +256,12 @@ export function detectMatomoPeriodFromRange(dateRange: GoogleAppsScript.Data_Stu
   return periodMatch;
 }
 
-function getReportData(
+export function getReportData(
   request: GoogleAppsScript.Data_Studio.Request<ConnectorParams>,
   requestedFields: { name: string }[],
   validatedReportParams: Record<string, string>,
+  extraColumns: string[] = [],
+  extraParams: Record<string, string> = {},
 ) {
   const idSite = request.configParams.idsite;
   const segment = request.configParams.segment || '';
@@ -289,7 +292,8 @@ function getReportData(
   if (!SHOW_COLUMNS_UNSUPPORTED_METHODS.includes(apiMethod)
     && reportParams.apiAction !== 'get' // showColumns does not work for API methods like API.get or VisitFrequency.get
   ) {
-    showColumns = (requestedFields.map(({name}) => name)).join(',');
+    const columns = [...requestedFields.map(({name}) => name), ...extraColumns];
+    showColumns = columns.filter((c, i) => columns.indexOf(c) === i).join(',');
   }
 
   let rowsToFetchAtATime = parseInt(env.MAX_ROWS_TO_FETCH_PER_REQUEST, 10) || 100000;
@@ -347,6 +351,7 @@ function getReportData(
       showColumns,
       apiModule: undefined,
       apiAction: undefined,
+      ...extraParams,
     };
 
     if (reportParams.apiModule !== 'Goals' && typeof params.idGoal === 'undefined') {
@@ -607,7 +612,30 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
     // field instances can be garbage collected if we don't request them specifically first
     const requestedFieldObjects = requestedFields.map(({ name }) => fields.getFieldById(name));
 
-    let reportData = getReportData(request, requestedFields, reportParams);
+    let outputFields = requestedFields;
+    let outputFieldObjects = requestedFieldObjects;
+    let outputSchema = fields;
+    let filtersApplied = false;
+
+    let reportData;
+    // Totals mode reads the report from the request, so give it only the validated report.
+    const validatedRequest = {
+      ...request,
+      configParams: { ...request.configParams, report: JSON.stringify(reportParams) },
+    };
+    const modeData = getTotalModeData(validatedRequest, fields, requestedFields, reportMetadata);
+    if (modeData) {
+      reportData = modeData.reportData;
+      filtersApplied = modeData.filtersApplied;
+      if (filtersApplied) {
+        outputFields = requestedFields.filter((f) => !isForFilterOnly(f));
+        outputSchema = getFieldsFromReportMetadata(reportMetadata, goals, siteCurrency, outputFields.map((r) => r.name));
+        outputFieldObjects = outputFields.map(({ name }) => outputSchema.getFieldById(name));
+      }
+    } else {
+      reportData = getReportData(request, requestedFields, reportParams);
+    }
+
     if (reportData === null) {
       throwUnexpectedError(new Error(`The "${reportParams.apiModule}.${reportParams.apiAction}" report cannot be found in the Matomo's report metadata.`), 'getData()');
     }
@@ -617,7 +645,7 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
     reportData = Array.isArray(reportData) ? reportData : [reportData];
 
     const data = reportData.map((row) => {
-      const fieldValues = requestedFields
+      const fieldValues = outputFields
         .map(({ name }, index) => {
           let matomoType = reportMetadata?.metricTypes?.[name];
           if (DATE_DIMENSIONS[name]) {
@@ -660,7 +688,7 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
           }
 
           // no value found
-          const field = requestedFieldObjects[index];
+          const field = outputFieldObjects[index];
           if (field.isDimension()
             && request.configParams.filter_limit
             && parseInt(request.configParams.filter_limit, 10) > 0
@@ -682,9 +710,9 @@ export function getData(request: GoogleAppsScript.Data_Studio.Request<ConnectorP
     });
 
     const result = {
-      schema: fields.build(),
+      schema: outputSchema.build(),
       rows: data,
-      filtersApplied: false,
+      filtersApplied,
     };
 
     debugLog('getData(): result is', { ...result, rows: 'redacted' });

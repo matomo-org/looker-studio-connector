@@ -1,5 +1,9 @@
 == Changelog ===
 
+= 1.2.0 =
+* Show Matomo report totals in scorecards, table totals and chart "Others" values, instead of the first report row.
+* Add the "Disable Matomo Totals" data source setting and the TOTALS_MODE script property to turn this off.
+
 = 1.1.3 =
 * Detect more common Matomo API errors sooner.
 * Improved logging to proactively catch edge cases.
