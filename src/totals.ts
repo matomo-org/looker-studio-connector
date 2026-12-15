@@ -106,6 +106,7 @@ export function isForFilterOnly(field: { name: string }) {
   return !!(field as { forFilterOnly?: boolean }).forFilterOnly;
 }
 
+// getData() puts the validated report params into the request before it calls getTotalModeData().
 function getReportParams(request: ConnectorRequest) {
   return JSON.parse(request.configParams.report) as Record<string, string>;
 }
@@ -293,7 +294,7 @@ function getRowsWithinLimit(
   columns: string[],
   params: Record<string, string>,
 ): DataTableRow[] | null {
-  const rows = getReportData(request, [], columns, { ...params, filter_truncate: undefined }) as DataTableRow[];
+  const rows = getReportData(request, [], getReportParams(request), columns, { ...params, filter_truncate: undefined }) as DataTableRow[];
   const limit = getRowLimit(request);
   if (limit && Object.values(groupRowsByDate(rows)).some((dateRows) => dateRows.length >= limit)) {
     debugLog('getRowsWithinLimit(): the matching rows reach the default row limit', limit);
@@ -351,7 +352,7 @@ function doesSummaryRowMatch(request: ConnectorRequest, filters: LookerFilters, 
     return null;
   }
 
-  const summaryRows = getReportData(request, [], ['label'], {
+  const summaryRows = getReportData(request, [], getReportParams(request), ['label'], {
     flat: '0',
     filter_column: 'label',
     filter_pattern: `^${SUMMARY_ROW_LABEL_PATTERN}`,
@@ -400,7 +401,7 @@ function getPatternFilteredTotals(
     ? { flat: '0', filter_column: 'label', filter_pattern: pattern }
     : { ...FLAT_TOTAL_PARAMS, filter_column: fieldName, filter_pattern: pattern };
 
-  const totals = getReportData(request, displayFields, [], { ...params, filter_truncate: '0' }) as DataTableRow[];
+  const totals = getReportData(request, displayFields, getReportParams(request), [], { ...params, filter_truncate: '0' }) as DataTableRow[];
   const extremeColumns = isTopLevelDimension ? [] : getExtremeColumns(displayFields);
   if (!totals.length || !extremeColumns.length) {
     return { reportData: totals, filtersApplied: true };
@@ -468,7 +469,7 @@ function getLabelListFilteredTotals(
     return null;
   }
 
-  const totals = getReportData(request, displayFields, checkColumns, {
+  const totals = getReportData(request, displayFields, getReportParams(request), checkColumns, {
     ...FLAT_TOTAL_PARAMS,
     filter_truncate: '0',
     filter_column: patternColumn,
@@ -501,8 +502,9 @@ export function getTotalModeData(
 
   const filters = request.dimensionsFilters || [];
   if (!filters.length) {
+    const sourceRequest = withTotalsSourceReport(request);
     return {
-      reportData: getReportData(withTotalsSourceReport(request), displayFields, [], { filter_truncate: '0', flat: '0' }) as DataTableRow[],
+      reportData: getReportData(sourceRequest, displayFields, getReportParams(sourceRequest), [], { filter_truncate: '0', flat: '0' }) as DataTableRow[],
       filtersApplied: false,
     };
   }
